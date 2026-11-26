@@ -32,15 +32,28 @@ export async function GET(
             return NextResponse.json({ error: 'Invalid membership ID' }, { status: 400 });
         }
 
-        // Check if this is a renewal payment request
+        // Check if this is a renewal payment request or specific paymentId
         const { searchParams } = new URL(request.url);
         const isRenewal = searchParams.get('renewal') === 'true';
+        const paymentIdParam = searchParams.get('paymentId');
 
-        // Get payment record - prioritize pending renewal payments if renewal flag is set
+        // Get payment record - prioritize explicit paymentId, then pending renewal if renewal flag is set
         let payment: any = null;
         let paymentError: any = null;
 
-        if (isRenewal) {
+        if (paymentIdParam) {
+            const { data: specificPayment, error: specificError } = await supabaseAdmin
+                .from('membership_payments')
+                .select('payment_screenshot_url')
+                .eq('id', paymentIdParam)
+                .eq('membership_id', membershipId)
+                .maybeSingle();
+            if (!specificError && specificPayment?.payment_screenshot_url) {
+                payment = specificPayment;
+            }
+        }
+
+        if (!payment && isRenewal) {
             // Get pending renewal payment first
             const { data: renewalPayment, error: renewalError } = await supabaseAdmin
                 .from('membership_payments')
