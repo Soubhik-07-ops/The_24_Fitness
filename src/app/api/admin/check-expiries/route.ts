@@ -318,16 +318,20 @@ export async function POST(request: NextRequest) {
                     membership.trainer_grace_period_end
                 )) {
                     const trainerGracePeriodEnd = calculateTrainerGracePeriodEnd(membership.trainer_period_end);
-                    const { error: updateError } = await supabaseAdmin
+                    const { data: transitioned, error: updateError } = await supabaseAdmin
                         .from('memberships')
                         .update({
                             trainer_grace_period_end: trainerGracePeriodEnd.toISOString()
                         })
                         .eq('id', membership.id)
                         .eq('status', 'active')
-                        .eq('trainer_assigned', true);
+                        .eq('trainer_assigned', true)
+                        .eq('trainer_period_end', membership.trainer_period_end)
+                        .is('trainer_grace_period_end', null)
+                        .select('id')
+                        .maybeSingle();
 
-                    if (!updateError) {
+                    if (!updateError && transitioned) {
                         transitionedTrainerToGracePeriod++;
                         logger.debug('[EXPIRY] Transitioned trainer period to grace period');
 
@@ -368,7 +372,7 @@ export async function POST(request: NextRequest) {
                             new_status: 'trainer_grace_period',
                             details: `Trainer period transitioned to grace period. Grace period ends: ${trainerGracePeriodEnd.toISOString()}`
                         });
-                    } else {
+                    } else if (updateError) {
                         logger.error('[EXPIRY] Error transitioning trainer period to grace period:', updateError);
                     }
                 }
@@ -419,7 +423,7 @@ export async function POST(request: NextRequest) {
         if (trainerGracePeriodMemberships) {
             for (const membership of trainerGracePeriodMemberships) {
                 // Revoke trainer access (but keep membership active)
-                const { error: updateError } = await supabaseAdmin
+                const { data: revoked, error: updateError } = await supabaseAdmin
                     .from('memberships')
                     .update({
                         trainer_assigned: false,
@@ -429,9 +433,12 @@ export async function POST(request: NextRequest) {
                     })
                     .eq('id', membership.id)
                     .eq('status', 'active')
-                    .eq('trainer_assigned', true);
+                    .eq('trainer_assigned', true)
+                    .eq('trainer_grace_period_end', membership.trainer_grace_period_end)
+                    .select('id')
+                    .maybeSingle();
 
-                if (!updateError) {
+                if (!updateError && revoked) {
                     trainerGracePeriodExpired++;
                     logger.debug('[EXPIRY] Revoked trainer access after grace period');
 

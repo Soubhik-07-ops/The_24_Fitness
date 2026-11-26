@@ -100,6 +100,9 @@ export async function POST(
         if (!targetPayment) {
             return NextResponse.json({ error: 'No pending payment found to reject for this membership' }, { status: 404 });
         }
+        if (targetPayment.payment_purpose === 'trainer_renewal') {
+            return NextResponse.json({ error: 'Review this payment as a trainer renewal.' }, { status: 409 });
+        }
 
         // Get admin's auth user ID for audit trail
         let adminAuthUserId: string | null = null;

@@ -77,12 +77,14 @@ export async function POST(
             );
         }
 
-        // Find pending trainer renewal payment
-        const { data: pendingPayment } = await supabaseAdmin
+        const body = await request.json().catch(() => null);
+        const query = supabaseAdmin
             .from('membership_payments')
             .select('*')
             .eq('membership_id', membershipId)
             .eq('status', 'pending')
+            .eq('payment_purpose', 'trainer_renewal');
+        const { data: pendingPayment } = await (body?.paymentId ? query.eq('id', body.paymentId) : query)
             .order('created_at', { ascending: false })
             .limit(1)
             .single();
@@ -103,18 +105,21 @@ export async function POST(
         const timeWindowStart = new Date(paymentDate.getTime() - 300000); // 5 minutes before payment
         const timeWindowEnd = new Date(paymentDate.getTime() + 300000); // 5 minutes after payment
 
-        let { data: trainerAddons, error: addonQueryError } = await supabaseAdmin
+        const linkedAddonId = pendingPayment.submission_request?.addonId;
+        const linkedAssignmentId = pendingPayment.submission_request?.assignmentId;
+        const addonQuery = supabaseAdmin
             .from('membership_addons')
             .select('*')
             .eq('membership_id', membershipId)
             .eq('addon_type', 'personal_trainer')
-            .eq('status', 'pending')
-            .gte('created_at', timeWindowStart.toISOString())
-            .lte('created_at', timeWindowEnd.toISOString())
+            .eq('status', 'pending');
+        let { data: trainerAddons, error: addonQueryError } = await (linkedAddonId
+            ? addonQuery.eq('id', linkedAddonId)
+            : addonQuery.gte('created_at', timeWindowStart.toISOString()).lte('created_at', timeWindowEnd.toISOString()))
             .order('created_at', { ascending: false });
 
         // If no addons found in time window, try broader search (any pending addon for this membership)
-        if ((!trainerAddons || trainerAddons.length === 0) && !addonQueryError) {
+        if ((!trainerAddons || trainerAddons.length === 0) && !addonQueryError && !linkedAddonId) {
             console.log('No addon found in time window, trying broader search...');
             const broaderQuery = await supabaseAdmin
                 .from('membership_addons')
@@ -179,18 +184,19 @@ export async function POST(
 
         // Find associated trainer assignment (created around payment time)
         // First try time window, then broader search
-        let { data: trainerAssignments, error: assignmentQueryError } = await supabaseAdmin
+        const assignmentQuery = supabaseAdmin
             .from('trainer_assignments')
             .select('*')
             .eq('membership_id', membershipId)
             .eq('status', 'pending')
-            .eq('assignment_type', 'addon')
-            .gte('created_at', timeWindowStart.toISOString())
-            .lte('created_at', timeWindowEnd.toISOString())
+            .eq('assignment_type', 'addon');
+        let { data: trainerAssignments, error: assignmentQueryError } = await (linkedAssignmentId
+            ? assignmentQuery.eq('id', linkedAssignmentId)
+            : assignmentQuery.gte('created_at', timeWindowStart.toISOString()).lte('created_at', timeWindowEnd.toISOString()))
             .order('created_at', { ascending: false });
 
         // If no assignments in time window, try broader search
-        if ((!trainerAssignments || trainerAssignments.length === 0) && !assignmentQueryError) {
+        if ((!trainerAssignments || trainerAssignments.length === 0) && !assignmentQueryError && !linkedAssignmentId) {
             const broaderQuery = await supabaseAdmin
                 .from('trainer_assignments')
                 .select('*')
@@ -206,6 +212,7 @@ export async function POST(
 
         if (assignmentQueryError) {
             console.error('Error querying trainer assignments:', assignmentQueryError);
+            if (linkedAssignmentId) return NextResponse.json({ error: 'Could not load the renewal assignment.' }, { status: 500 });
         }
 
         // Find assignment that matches the trainer addon (most reliable matching)
@@ -220,9 +227,9 @@ export async function POST(
         // Note: metadata column doesn't exist in membership_addons table
         // Trainer renewal is always 1 month, and starts from trainer_period_end or current date
         const durationMonths = 1; // Trainer renewal is fixed to 1 month
-        const renewalStartDate = membership.trainer_period_end
-            ? new Date(membership.trainer_period_end)
-            : new Date();
+        const approvalTime = Date.now();
+        const currentTrainerEnd = Date.parse(membership.trainer_period_end || '');
+        const renewalStartDate = new Date(currentTrainerEnd > approvalTime ? currentTrainerEnd : approvalTime);
 
         // Calculate trainer renewal end date (cannot exceed membership end date)
         const membershipEndDate = membership.membership_end_date || membership.end_date;
@@ -231,6 +238,9 @@ export async function POST(
                 { error: 'Membership end date is missing. Cannot calculate trainer renewal period.' },
                 { status: 400 }
             );
+        }
+        if (new Date(membershipEndDate) <= renewalStartDate) {
+            return NextResponse.json({ error: 'The gym membership no longer has time remaining for coach access.' }, { status: 409 });
         }
 
         const trainerRenewalEndDate = calculateTrainerRenewalEndDate(
@@ -254,117 +264,132 @@ export async function POST(
             );
         }
 
-        // Reject all other pending payments for this membership
-        const { error: rejectOtherPaymentsError } = await supabaseAdmin
-            .from('membership_payments')
-            .update({
-                status: 'rejected',
-                verified_by: adminAuthUserId,
-                verified_at: new Date().toISOString()
-            })
-            .eq('membership_id', membershipId)
-            .eq('status', 'pending')
-            .neq('id', pendingPayment.id);
-
-        if (rejectOtherPaymentsError) {
-            console.error('Error rejecting other pending payments:', rejectOtherPaymentsError);
-        }
-
-        // Verify the payment
-        const { error: verifyError } = await supabaseAdmin
-            .from('membership_payments')
-            .update({
-                status: 'verified',
-                verified_by: adminAuthUserId,
-                verified_at: new Date().toISOString()
-            })
-            .eq('id', pendingPayment.id);
-
-        if (verifyError) {
-            console.error('Payment verification error:', verifyError);
-            return NextResponse.json({
-                error: 'Failed to verify payment',
-                details: verifyError.message
-            }, { status: 500 });
-        }
-
-        // Activate trainer addon
-        const { error: addonUpdateError } = await supabaseAdmin
-            .from('membership_addons')
-            .update({
-                status: 'active',
-                trainer_id: trainerAddon.trainer_id
-            })
-            .eq('id', trainerAddon.id);
-
-        if (addonUpdateError) {
-            console.error('Error activating trainer addon:', addonUpdateError);
-            return NextResponse.json({
-                error: 'Failed to activate trainer addon',
-                details: addonUpdateError.message
-            }, { status: 500 });
-        }
-
-        // Update or create trainer assignment
-        if (trainerAssignment) {
-            // Update existing assignment
-            const { error: assignmentUpdateError } = await supabaseAdmin
-                .from('trainer_assignments')
-                .update({
-                    status: 'assigned',
-                    period_start: renewalStartDate.toISOString(),
-                    period_end: trainerRenewalEndDate.toISOString()
-                })
-                .eq('id', trainerAssignment.id);
-
-            if (assignmentUpdateError) {
-                console.error('Error updating trainer assignment:', assignmentUpdateError);
-                return NextResponse.json({
-                    error: 'Failed to update trainer assignment',
-                    details: assignmentUpdateError.message
-                }, { status: 500 });
+        if (linkedAddonId || linkedAssignmentId) {
+            const { data: outcome, error } = await supabaseAdmin.rpc("review_trainer_renewal_atomic", {
+                p_membership_id: membershipId,
+                p_payment_id: pendingPayment.id,
+                p_admin_user_id: adminAuthUserId,
+                p_approve: true,
+                p_start: renewalStartDate.toISOString(),
+                p_end: trainerRenewalEndDate.toISOString(),
+            });
+            if (error || outcome !== "reviewed") {
+                return NextResponse.json({ error: "Could not review this trainer renewal. Refresh its status and try again." }, { status: error ? 500 : 409 });
             }
         } else {
-            // Create new assignment if it doesn't exist
-            const { error: assignmentCreateError } = await supabaseAdmin
-                .from('trainer_assignments')
-                .insert({
-                    membership_id: membershipId,
-                    trainer_id: trainerAddon.trainer_id,
-                    assignment_type: 'addon',
-                    status: 'assigned',
-                    period_start: renewalStartDate.toISOString(),
-                    period_end: trainerRenewalEndDate.toISOString()
-                });
+            // Reject all other pending payments for this membership
+            const { error: rejectOtherPaymentsError } = await supabaseAdmin
+                .from('membership_payments')
+                .update({
+                    status: 'rejected',
+                    verified_by: adminAuthUserId,
+                    verified_at: new Date().toISOString()
+                })
+                .eq('membership_id', membershipId)
+                .eq('status', 'pending')
+                .eq('payment_purpose', 'trainer_renewal')
+                .neq('id', pendingPayment.id);
 
-            if (assignmentCreateError) {
-                console.error('Error creating trainer assignment:', assignmentCreateError);
-                // Don't fail - assignment creation is not critical
+            if (rejectOtherPaymentsError) {
+                console.error('Error rejecting other pending payments:', rejectOtherPaymentsError);
             }
-        }
 
-        // Update membership with extended trainer period
-        // Clear trainer grace period if it exists
-        const membershipUpdateData: any = {
-            trainer_assigned: true,
-            trainer_id: trainerAddon.trainer_id,
-            trainer_period_end: trainerRenewalEndDate.toISOString(),
-            trainer_addon: true,
-            trainer_grace_period_end: null // Clear grace period on renewal
-        };
+            // Verify the payment
+            const { error: verifyError } = await supabaseAdmin
+                .from('membership_payments')
+                .update({
+                    status: 'verified',
+                    verified_by: adminAuthUserId,
+                    verified_at: new Date().toISOString()
+                })
+                .eq('id', pendingPayment.id);
 
-        const { error: membershipUpdateError } = await supabaseAdmin
-            .from('memberships')
-            .update(membershipUpdateData)
-            .eq('id', membershipId)
-            .eq('status', 'active'); // Only update if still active
+            if (verifyError) {
+                console.error('Payment verification error:', verifyError);
+                return NextResponse.json({
+                    error: 'Failed to verify payment',
+                    details: verifyError.message
+                }, { status: 500 });
+            }
 
-        if (membershipUpdateError) {
-            console.error('Error updating membership:', membershipUpdateError);
-            return NextResponse.json({
-                error: 'Failed to update membership trainer period',
-                details: membershipUpdateError.message
-            }, { status: 500 });
+            // Activate trainer addon
+            const { error: addonUpdateError } = await supabaseAdmin
+                .from('membership_addons')
+                .update({
+                    status: 'active',
+                    trainer_id: trainerAddon.trainer_id
+                })
+                .eq('id', trainerAddon.id);
+
+            if (addonUpdateError) {
+                console.error('Error activating trainer addon:', addonUpdateError);
+                return NextResponse.json({
+                    error: 'Failed to activate trainer addon',
+                    details: addonUpdateError.message
+                }, { status: 500 });
+            }
+
+            // Update or create trainer assignment
+            if (trainerAssignment) {
+                // Update existing assignment
+                const { error: assignmentUpdateError } = await supabaseAdmin
+                    .from('trainer_assignments')
+                    .update({
+                        status: 'assigned',
+                        period_start: renewalStartDate.toISOString(),
+                        period_end: trainerRenewalEndDate.toISOString()
+                    })
+                    .eq('id', trainerAssignment.id);
+
+                if (assignmentUpdateError) {
+                    console.error('Error updating trainer assignment:', assignmentUpdateError);
+                    return NextResponse.json({
+                        error: 'Failed to update trainer assignment',
+                        details: assignmentUpdateError.message
+                    }, { status: 500 });
+                }
+            } else {
+                // Create new assignment if it doesn't exist
+                const { error: assignmentCreateError } = await supabaseAdmin
+                    .from('trainer_assignments')
+                    .insert({
+                        membership_id: membershipId,
+                        trainer_id: trainerAddon.trainer_id,
+                        assignment_type: 'addon',
+                        status: 'assigned',
+                        period_start: renewalStartDate.toISOString(),
+                        period_end: trainerRenewalEndDate.toISOString()
+                    });
+
+                if (assignmentCreateError) {
+                    console.error('Error creating trainer assignment:', assignmentCreateError);
+                    // Don't fail - assignment creation is not critical
+                }
+            }
+
+            // Update membership with extended trainer period
+            // Clear trainer grace period if it exists
+            const membershipUpdateData: any = {
+                trainer_assigned: true,
+                trainer_id: trainerAddon.trainer_id,
+                trainer_period_end: trainerRenewalEndDate.toISOString(),
+                trainer_addon: true,
+                trainer_grace_period_end: null // Clear grace period on renewal
+            };
+
+            const { error: membershipUpdateError } = await supabaseAdmin
+                .from('memberships')
+                .update(membershipUpdateData)
+                .eq('id', membershipId)
+                .eq('status', 'active'); // Only update if still active
+
+            if (membershipUpdateError) {
+                console.error('Error updating membership:', membershipUpdateError);
+                return NextResponse.json({
+                    error: 'Failed to update membership trainer period',
+                    details: membershipUpdateError.message
+                }, { status: 500 });
+            }
         }
 
         // Log audit event

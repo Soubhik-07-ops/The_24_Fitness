@@ -32,7 +32,7 @@ export async function POST(
         }
 
         const body = await request.json();
-        const { reason } = body;
+        const { reason, paymentId } = body;
 
         // Get admin's auth user ID for audit trail
         let adminAuthUserId: string | null = null;
@@ -64,11 +64,13 @@ export async function POST(
         }
 
         // Find pending trainer renewal payment
-        const { data: pendingPayment } = await supabaseAdmin
+        const paymentQuery = supabaseAdmin
             .from('membership_payments')
             .select('*')
             .eq('membership_id', membershipId)
             .eq('status', 'pending')
+            .eq('payment_purpose', 'trainer_renewal');
+        const { data: pendingPayment } = await (paymentId ? paymentQuery.eq('id', paymentId) : paymentQuery)
             .order('created_at', { ascending: false })
             .limit(1)
             .single();
@@ -81,59 +83,77 @@ export async function POST(
         }
 
         // Find associated trainer addon and assignment
-        const { data: trainerAddon } = await supabaseAdmin
+        const linkedAddonId = pendingPayment.submission_request?.addonId;
+        const linkedAssignmentId = pendingPayment.submission_request?.assignmentId;
+        const addonQuery = supabaseAdmin
             .from('membership_addons')
             .select('*')
             .eq('membership_id', membershipId)
             .eq('addon_type', 'personal_trainer')
-            .eq('status', 'pending')
-            .gt('created_at', pendingPayment.created_at)
+            .eq('status', 'pending');
+        const { data: trainerAddon } = await (linkedAddonId
+            ? addonQuery.eq('id', linkedAddonId)
+            : addonQuery.gte('created_at', pendingPayment.created_at))
             .order('created_at', { ascending: false })
             .limit(1)
             .single();
 
-        const { data: trainerAssignment } = await supabaseAdmin
+        const assignmentQuery = supabaseAdmin
             .from('trainer_assignments')
             .select('*')
             .eq('membership_id', membershipId)
             .eq('status', 'pending')
-            .eq('assignment_type', 'addon')
-            .gt('created_at', pendingPayment.created_at)
+            .eq('assignment_type', 'addon');
+        const { data: trainerAssignment } = await (linkedAssignmentId
+            ? assignmentQuery.eq('id', linkedAssignmentId)
+            : assignmentQuery.gte('created_at', pendingPayment.created_at))
             .order('created_at', { ascending: false })
             .limit(1)
             .single();
 
-        // Reject the payment
-        const { error: rejectError } = await supabaseAdmin
-            .from('membership_payments')
-            .update({
-                status: 'rejected',
-                verified_by: adminAuthUserId,
-                verified_at: new Date().toISOString()
-            })
-            .eq('id', pendingPayment.id);
+        if (linkedAddonId || linkedAssignmentId) {
+            const { data: outcome, error } = await supabaseAdmin.rpc("review_trainer_renewal_atomic", {
+                p_membership_id: membershipId,
+                p_payment_id: pendingPayment.id,
+                p_admin_user_id: adminAuthUserId,
+                p_approve: false,
+            });
+            if (error || outcome !== "reviewed") {
+                return NextResponse.json({ error: "Could not review this trainer renewal. Refresh its status and try again." }, { status: error ? 500 : 409 });
+            }
+        } else {
+            // Reject the payment
+            const { error: rejectError } = await supabaseAdmin
+                .from('membership_payments')
+                .update({
+                    status: 'rejected',
+                    verified_by: adminAuthUserId,
+                    verified_at: new Date().toISOString()
+                })
+                .eq('id', pendingPayment.id);
 
-        if (rejectError) {
-            console.error('Error rejecting payment:', rejectError);
-            return NextResponse.json({
-                error: 'Failed to reject payment',
-                details: rejectError.message
-            }, { status: 500 });
-        }
+            if (rejectError) {
+                console.error('Error rejecting payment:', rejectError);
+                return NextResponse.json({
+                    error: 'Failed to reject payment',
+                    details: rejectError.message
+                }, { status: 500 });
+            }
 
-        // Delete pending trainer addon and assignment if they exist
-        if (trainerAddon) {
-            await supabaseAdmin
-                .from('membership_addons')
-                .delete()
-                .eq('id', trainerAddon.id);
-        }
+            // Delete pending trainer addon and assignment if they exist
+            if (trainerAddon) {
+                await supabaseAdmin
+                    .from('membership_addons')
+                    .delete()
+                    .eq('id', trainerAddon.id);
+            }
 
-        if (trainerAssignment) {
-            await supabaseAdmin
-                .from('trainer_assignments')
-                .delete()
-                .eq('id', trainerAssignment.id);
+            if (trainerAssignment) {
+                await supabaseAdmin
+                    .from('trainer_assignments')
+                    .delete()
+                    .eq('id', trainerAssignment.id);
+            }
         }
 
         // Log audit event

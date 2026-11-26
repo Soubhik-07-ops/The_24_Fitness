@@ -141,6 +141,9 @@ export async function POST(
             pendingPayment = recentPending;
         }
 
+        if (pendingPayment?.payment_purpose === 'trainer_renewal') {
+            return NextResponse.json({ error: 'Review this payment as a trainer renewal.' }, { status: 409 });
+        }
         if (pendingPayment) {
             // First, reject all other pending payments for this membership (to prevent multiple approvals)
             const { error: rejectOtherPaymentsError } = await supabaseAdmin
