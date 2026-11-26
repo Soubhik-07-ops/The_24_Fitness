@@ -130,9 +130,17 @@ export async function GET(request: NextRequest) {
             ? reviewsData.reduce((sum, review) => sum + (review.rating || 0), 0) / reviewsData.length
             : 0;
 
-        // Calculate engagement rate based on reviews (users who have reviewed)
-        const uniqueUsersWithReviews = new Set(reviewsData?.map(review => review.user_id) || []);
+        // Active members count (users with approved/active valid memberships)
+        const activeMembers = activeList.length;
+
+        // Calculate engagement rate based on active members / total registered users (Active Retention)
         const engagementRate = (totalUsers || 0) > 0
+            ? (activeMembers / (totalUsers || 1)) * 100
+            : 0;
+
+        // Calculate review participation rate
+        const uniqueUsersWithReviews = new Set(reviewsData?.map(review => review.user_id) || []);
+        const reviewRate = (totalUsers || 0) > 0
             ? (uniqueUsersWithReviews.size / (totalUsers || 1)) * 100
             : 0;
 
@@ -142,7 +150,7 @@ export async function GET(request: NextRequest) {
 
         const stats = {
             totalUsers: totalUsers || 0,
-            activeMembers: activeList.length,
+            activeMembers,
             expiredMembers: expiredList.length,
             gracePeriodCount: graceList.length,
             pendingPayments: pendingCount,
@@ -150,12 +158,14 @@ export async function GET(request: NextRequest) {
             todayAttendance,
             morningShiftAttendance,
             eveningShiftAttendance,
+            monthlyRevenueEstimate: monthlyRevenue,
             monthlyRevenue,
             totalLifetimeRevenue,
             totalClasses: totalClasses || 0,
             totalReviews: reviewsData?.length || 0,
-            averageRating,
-            engagementRate
+            averageRating: Math.round(averageRating * 10) / 10,
+            engagementRate: Math.round(engagementRate * 10) / 10,
+            reviewRate: Math.round(reviewRate * 10) / 10
         };
 
         return NextResponse.json({

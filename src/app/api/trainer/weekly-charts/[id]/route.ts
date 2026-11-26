@@ -22,8 +22,8 @@ export async function PUT(
         }
 
         const { id } = await context.params;
-        const chartId = parseInt(id);
-        if (isNaN(chartId)) {
+        const chartId = Number(id);
+        if (!Number.isSafeInteger(chartId) || chartId <= 0) {
             return NextResponse.json({ error: 'Invalid chart ID' }, { status: 400 });
         }
 
@@ -73,33 +73,72 @@ export async function PUT(
             }
         }
 
-        const body = await request.json();
-        const { title, content, file_url } = body;
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body !== 'object') {
+            return NextResponse.json({ error: 'Invalid chart update' }, { status: 400 });
+        }
+        const { title, content, file_url, publish, expected_updated_at } = body;
+        if ((title !== undefined && typeof title !== 'string') ||
+            (content != null && typeof content !== 'string') ||
+            (file_url != null && typeof file_url !== 'string') ||
+            (publish !== undefined && typeof publish !== 'boolean') ||
+            (expected_updated_at !== undefined && typeof expected_updated_at !== 'string')) {
+            return NextResponse.json({ error: 'Invalid chart update' }, { status: 400 });
+        }
 
-        // Update the chart
-        const { data: updatedChart, error: updateError } = await supabaseAdmin
+        const changedMessage = 'This chart changed. Close the editor, refresh your charts, and try again.';
+        if (expected_updated_at !== undefined && expected_updated_at !== (chart.updated_at || chart.created_at)) {
+            return NextResponse.json({ error: changedMessage }, { status: 409 });
+        }
+
+        const draftMarker = /^\[DRAFT\]\r?\n?/;
+        const status = String(chart.status || '').toUpperCase();
+        const isDraft = status === 'DRAFT' || draftMarker.test(chart.content || '');
+        if (publish === false && !isDraft) {
+            return NextResponse.json({ error: changedMessage }, { status: 409 });
+        }
+
+        let updatedContent = content === undefined ? chart.content : content;
+        if (publish !== undefined) {
+            const text = (updatedContent || '').replace(draftMarker, '');
+            updatedContent = publish ? text : `[DRAFT]\n${text}`;
+        }
+        // Some installations have a status column as well as the content marker.
+        const publishedStatus = publish && status === 'DRAFT'
+            ? { status: chart.status === 'draft' ? 'published' : 'PUBLISHED' }
+            : {};
+
+        const update = supabaseAdmin
             .from('weekly_charts')
             .update({
                 title: title !== undefined ? title : chart.title,
-                content: content !== undefined ? content : chart.content,
+                content: updatedContent,
                 file_url: file_url !== undefined ? file_url : chart.file_url,
-                updated_at: new Date().toISOString()
+                updated_at: new Date().toISOString(),
+                ...publishedStatus
             })
             .eq('id', chartId)
+            .eq('membership_id', chart.membership_id);
+        const { data: updatedChart, error: updateError } = await (chart.updated_at
+            ? update.eq('updated_at', chart.updated_at)
+            : update.is('updated_at', null))
             .select()
-            .single();
+            .maybeSingle();
 
         if (updateError) {
             throw updateError;
+        }
+        if (!updatedChart) {
+            return NextResponse.json({ error: changedMessage }, { status: 409 });
         }
 
         return NextResponse.json({
             success: true,
             chart: updatedChart
         });
-    } catch (err: any) {
+    } catch (err) {
         return NextResponse.json(
-            { error: err.message || 'Failed to update weekly chart' },
+            { error: err instanceof Error ? err.message : 'Failed to update weekly chart' },
             { status: 500 }
         );
     }
@@ -181,9 +220,9 @@ export async function DELETE(
             success: true,
             message: 'Chart deleted successfully'
         });
-    } catch (err: any) {
+    } catch (err) {
         return NextResponse.json(
-            { error: err.message || 'Failed to delete weekly chart' },
+            { error: err instanceof Error ? err.message : 'Failed to delete weekly chart' },
             { status: 500 }
         );
     }

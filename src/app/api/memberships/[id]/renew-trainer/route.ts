@@ -127,8 +127,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
             throw new Error('Unexpected trainer renewal result');
         };
         const { data: existing, error: replayError } = await supabaseAdmin.rpc('submit_trainer_renewal_atomic', requestKey);
-        if (replayError) throw replayError;
-        if (existing?.outcome !== 'ready') return respond(existing);
+        const isMissingRpc = (err: any) =>
+            Boolean(err && (err.code === 'PGRST202' || err.code === '42883' || String(err.message || '').toLowerCase().includes('submit_trainer_renewal_atomic')));
+
+        if (replayError && !isMissingRpc(replayError)) throw replayError;
+        if (!replayError && existing?.outcome !== 'ready') return respond(existing);
 
         const window = getRenewalWindow(membership);
         if (window.reason) return fail(window.reason, 400);
@@ -139,16 +142,69 @@ export async function POST(request: NextRequest, context: RouteContext) {
             return fail('The trainer or their fee changed. Refresh the renewal details before submitting.', 409);
         }
 
-        const { data, error } = await supabaseAdmin.rpc('submit_trainer_renewal_atomic', {
-            ...requestKey,
-            p_write: {
-                payment: { payment_date: date, amount, payment_screenshot_url: screenshot.join('/') },
-                assignment: { trainer_id: trainer.id, period_start: window.start, period_end: window.end },
-                notice: `Trainer renewal payment submitted for ${trainer.name} (one month). Please verify payment.`,
-            },
-        });
-        if (error) throw error;
-        return respond(data);
+        if (!replayError) {
+            const { data, error } = await supabaseAdmin.rpc('submit_trainer_renewal_atomic', {
+                ...requestKey,
+                p_write: {
+                    payment: { payment_date: date, amount, payment_screenshot_url: screenshot.join('/') },
+                    assignment: { trainer_id: trainer.id, period_start: window.start, period_end: window.end },
+                    notice: `Trainer renewal payment submitted for ${trainer.name} (one month). Please verify payment.`,
+                },
+            });
+            if (!error) return respond(data);
+            if (!isMissingRpc(error)) throw error;
+        }
+
+        // Fallback when submit_trainer_renewal_atomic RPC is not deployed
+        const { data: existingRef } = await supabaseAdmin
+            .from('membership_payments')
+            .select('*')
+            .eq('transaction_id', reference)
+            .maybeSingle();
+        if (existingRef) {
+            if (existingRef.membership_id === membershipId && existingRef.payment_purpose === 'trainer_renewal') {
+                return NextResponse.json({ success: true, isIdempotentReplay: true, payment: existingRef });
+            }
+            return fail('This payment reference is already recorded. Check Payment History.', 409);
+        }
+
+        const { data: existingPending } = await supabaseAdmin
+            .from('membership_payments')
+            .select('id')
+            .eq('membership_id', membershipId)
+            .eq('status', 'pending')
+            .limit(1)
+            .maybeSingle();
+        if (existingPending) {
+            return fail('A payment is already awaiting gym verification.', 409);
+        }
+
+        const { data: insertedPayment, error: insertErr } = await supabaseAdmin
+            .from('membership_payments')
+            .insert({
+                membership_id: membershipId,
+                user_id: user.id,
+                transaction_id: reference,
+                payment_date: date,
+                amount,
+                payment_screenshot_url: screenshot.join('/'),
+                status: 'pending',
+                payment_purpose: 'trainer_renewal',
+            })
+            .select('*')
+            .single();
+        if (insertErr) throw insertErr;
+
+        try {
+            await supabaseAdmin.from('notifications').insert({
+                recipient_id: null,
+                actor_role: 'member',
+                type: 'payment',
+                content: `Trainer renewal payment submitted for ${trainer.name} (one month). Please verify payment.`,
+            });
+        } catch {}
+
+        return NextResponse.json({ success: true, isIdempotentReplay: false, payment: insertedPayment });
     } catch (error) {
         console.error('Trainer renewal submission failed:', error);
         return fail('Trainer renewal could not be confirmed. Check Payment History or retry with the same reference.', 500);

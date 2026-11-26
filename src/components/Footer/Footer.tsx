@@ -19,7 +19,7 @@ export default function Footer() {
         contactEmail: 'The24fitness8055@gmail.com',
         contactPhone: '8084548055',
         gymAddress: 'Digwadih No. 10, near Gobinda sweets, Old SBI Building',
-        businessHours: 'Open 24/6 • 313 Days'
+        businessHours: '6:00 AM - 11:00 AM & 4:00 PM - 10:00 PM'
     });
 
     useEffect(() => {

@@ -443,6 +443,20 @@ function PaymentPageContent() {
             const submitResult = await submitResponse.json()
             console.log('Payment submitted successfully:', submitResult)
 
+            if (submitResult.isIdempotentReplay) {
+                if (submitResult.payment?.payment_screenshot_url !== screenshotPath) {
+                    try {
+                        const { error } = await supabase.storage.from('payment-screenshots').remove([screenshotPath])
+                        if (error) console.warn('Could not remove unused payment proof:', error.message)
+                    } catch (error) {
+                        console.warn('Could not remove unused payment proof:', error)
+                    }
+                }
+                showToast('Payment was already submitted and is awaiting verification.', 'success')
+                setTimeout(() => router.push('/dashboard'), 2000)
+                return
+            }
+
             // Send broadcast to admin for real-time notification
             const adminChannel = supabase.channel('admin_notifications_bell')
             await adminChannel.subscribe()

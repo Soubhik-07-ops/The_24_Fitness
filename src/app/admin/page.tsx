@@ -5,6 +5,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import {
     Users,
+    UserCheck,
     Calendar,
     MessageSquare,
     TrendingUp,
@@ -17,20 +18,24 @@ import styles from './admin.module.css';
 
 interface Stats {
     totalUsers: number;
+    activeMembers: number;
     totalClasses: number;
     totalReviews: number;
     averageRating: number;
     engagementRate: number;
+    reviewRate?: number;
 }
 
 export default function AdminDashboard() {
     const router = useRouter();
     const [stats, setStats] = useState<Stats>({
         totalUsers: 0,
+        activeMembers: 0,
         totalClasses: 0,
         totalReviews: 0,
         averageRating: 0,
-        engagementRate: 0
+        engagementRate: 0,
+        reviewRate: 0
     });
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -114,10 +119,24 @@ export default function AdminDashboard() {
                 })
                 .subscribe();
 
+            // Subscribe to memberships changes
+            const membershipsChannel = supabaseClient
+                .channel('admin-dashboard-memberships')
+                .on('postgres_changes', {
+                    event: '*',
+                    schema: 'public',
+                    table: 'memberships'
+                }, () => {
+                    console.log('🔄 Memberships changed, refreshing dashboard...');
+                    fetchDashboardStats();
+                })
+                .subscribe();
+
             return () => {
                 supabaseClient.removeChannel(profilesChannel);
                 supabaseClient.removeChannel(classesChannel);
                 supabaseClient.removeChannel(reviewsChannel);
+                supabaseClient.removeChannel(membershipsChannel);
             };
         }
     }, [fetchDashboardStats]);
@@ -128,16 +147,16 @@ export default function AdminDashboard() {
     }, [fetchDashboardStats]);
 
     const engagementCount = useMemo(() => {
-        return Math.round((stats.engagementRate / 100) * stats.totalUsers);
-    }, [stats.engagementRate, stats.totalUsers]);
+        return stats.activeMembers !== undefined && stats.activeMembers !== null
+            ? stats.activeMembers
+            : Math.round((stats.engagementRate / 100) * stats.totalUsers);
+    }, [stats.activeMembers, stats.engagementRate, stats.totalUsers]);
 
     const reviewRate = useMemo(() => {
-        // Review Rate should show percentage of users who have written reviews
-        // Since engagementRate already calculates unique users with reviews / total users
-        // We can use that, but cap it at 100%
+        if (stats.reviewRate !== undefined) return stats.reviewRate.toFixed(1);
         if (stats.totalUsers === 0) return '0';
-        return Math.min(stats.engagementRate, 100).toFixed(1);
-    }, [stats.engagementRate, stats.totalUsers]);
+        return ((stats.totalReviews / stats.totalUsers) * 100).toFixed(1);
+    }, [stats.reviewRate, stats.totalReviews, stats.totalUsers]);
 
     if (loading) {
         return (
@@ -205,6 +224,21 @@ export default function AdminDashboard() {
 
                 <div className={styles.statCard}>
                     <div className={styles.statIcon}>
+                        <UserCheck size={24} />
+                    </div>
+                    <div className={styles.statContent}>
+                        <h3 className={styles.statNumber}>
+                            {stats.activeMembers ?? engagementCount}
+                        </h3>
+                        <p className={styles.statLabel}>Active Members</p>
+                        <small className={styles.statSubtext}>
+                            Valid floor access
+                        </small>
+                    </div>
+                </div>
+
+                <div className={styles.statCard}>
+                    <div className={styles.statIcon}>
                         <Calendar size={24} />
                     </div>
                     <div className={styles.statContent}>
@@ -252,9 +286,9 @@ export default function AdminDashboard() {
                         <h3 className={styles.statNumber}>
                             {stats.engagementRate.toFixed(1)}%
                         </h3>
-                        <p className={styles.statLabel}>Engagement Rate</p>
+                        <p className={styles.statLabel}>Active Retention</p>
                         <small className={styles.statSubtext}>
-                            {engagementCount} active users
+                            {stats.activeMembers ?? engagementCount} of {stats.totalUsers} active members
                         </small>
                     </div>
                 </div>
@@ -288,11 +322,11 @@ export default function AdminDashboard() {
                 <h3 className={styles.sectionTitle}>Platform Summary</h3>
                 <div className={styles.summaryGrid}>
                     <div className={styles.summaryItem}>
-                        <span className={styles.summaryLabel}>User Engagement</span>
+                        <span className={styles.summaryLabel}>Active Retention</span>
                         <div className={styles.summaryBar}>
                             <div
                                 className={styles.summaryFill}
-                                style={{ width: `${stats.engagementRate}%` }}
+                                style={{ width: `${Math.min(100, Math.max(0, stats.engagementRate))}%` }}
                             ></div>
                         </div>
                         <span className={styles.summaryValue}>{stats.engagementRate.toFixed(1)}%</span>

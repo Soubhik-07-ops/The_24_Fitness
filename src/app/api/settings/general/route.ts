@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
         const { data: settings, error } = await supabaseAdmin
             .from('admin_settings')
             .select('setting_key, setting_value')
-            .in('setting_key', ['gym_name', 'contact_email', 'contact_phone', 'gym_address', 'business_hours']);
+            .in('setting_key', ['gym_name', 'contact_email', 'contact_phone', 'gym_address', 'business_hours', 'morning_shift', 'evening_shift']);
 
         if (error) {
             return NextResponse.json({ error: 'Failed to fetch settings' }, { status: 500 });
@@ -26,6 +26,10 @@ export async function GET(request: NextRequest) {
             settingsMap[setting.setting_key] = setting.setting_value || '';
         });
 
+        const morningShift = settingsMap['morning_shift'] || '6:00 AM - 11:00 AM';
+        const eveningShift = settingsMap['evening_shift'] || '4:00 PM - 10:00 PM';
+        const businessHours = settingsMap['business_hours'] || `${morningShift} & ${eveningShift}`;
+
         return NextResponse.json({
             success: true,
             settings: {
@@ -33,7 +37,9 @@ export async function GET(request: NextRequest) {
                 contactEmail: settingsMap['contact_email'] || 'The24fitness8055@gmail.com',
                 contactPhone: settingsMap['contact_phone'] || '8084548055',
                 gymAddress: settingsMap['gym_address'] || 'Digwadih No. 10, near Gobinda sweets, Old SBI Building',
-                businessHours: settingsMap['business_hours'] || 'Open 24/6 • 313 Days'
+                businessHours,
+                morningShift,
+                eveningShift
             }
         });
     } catch (err: any) {

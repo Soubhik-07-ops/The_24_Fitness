@@ -13,6 +13,14 @@ const serverSupabase = createClient(supabaseUrl || '', supabaseServiceKey || '',
 // Throttling / Rate limiting: 5 attempts per 15 minutes per identifier/IP
 const loginAttempts = new Map<string, { count: number; resetTime: number }>();
 
+function authenticationUnavailable(error: unknown) {
+    console.error('Mobile authentication exception:', error);
+    return NextResponse.json(
+        { error: 'Authentication service temporarily unavailable' },
+        { status: 503 }
+    );
+}
+
 function checkRateLimit(key: string): boolean {
     const now = Date.now();
     const attempt = loginAttempts.get(key);
@@ -64,7 +72,8 @@ export async function POST(request: NextRequest) {
                 .or(`email.ilike.${identifier},phone.eq.${identifier}`)
                 .maybeSingle();
 
-            if (!adminErr && admin && admin.password_hash) {
+            if (adminErr) return authenticationUnavailable(adminErr);
+            if (admin?.password_hash) {
                 if (!admin.is_active) {
                     return NextResponse.json(
                         { error: 'Account is deactivated. Contact system administrator.' },
@@ -113,7 +122,7 @@ export async function POST(request: NextRequest) {
                 }
             }
         } catch (err) {
-            console.error('Error during admin mobile auth check:', err);
+            return authenticationUnavailable(err);
         }
 
         // 2. Check if identifier belongs to a Trainer
@@ -124,7 +133,8 @@ export async function POST(request: NextRequest) {
                 .or(`email.ilike.${identifier},phone.eq.${identifier}`)
                 .maybeSingle();
 
-            if (!trainerErr && trainer && trainer.password_hash) {
+            if (trainerErr) return authenticationUnavailable(trainerErr);
+            if (trainer?.password_hash) {
                 if (!trainer.is_active) {
                     return NextResponse.json(
                         { error: 'Trainer account is inactive. Please contact management.' },
@@ -164,7 +174,7 @@ export async function POST(request: NextRequest) {
                 }
             }
         } catch (err) {
-            console.error('Error during trainer mobile auth check:', err);
+            return authenticationUnavailable(err);
         }
 
         // 3. Neither admin nor trainer matched
@@ -175,11 +185,7 @@ export async function POST(request: NextRequest) {
             error: 'Not a recognized staff account or invalid credentials.'
         }, { status: 401 });
 
-    } catch (error: any) {
-        console.error('Mobile authentication exception:', error);
-        return NextResponse.json(
-            { error: 'Authentication service temporarily unavailable' },
-            { status: 500 }
-        );
+    } catch (error) {
+        return authenticationUnavailable(error);
     }
 }
