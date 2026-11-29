@@ -110,6 +110,7 @@ export async function GET(
                 filePath = urlParts.slice(bucketIndex + 1).join('/');
             }
         }
+        filePath = filePath.split('?')[0];
 
         // Generate signed URL (valid for 1 hour)
         const { data: signedUrlData, error: signedUrlError } = await supabaseAdmin.storage
