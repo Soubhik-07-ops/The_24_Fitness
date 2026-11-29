@@ -2,6 +2,7 @@
 
 import { useState, useEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { FIRST_MONTH_TOTAL, MONTHLY_FEE, isRenewingMembership } from '@/lib/regularMonthlyPricing'
 import { supabase } from '@/lib/supabaseClient'
 import { ArrowLeft, Loader2, Upload, X, Check } from 'lucide-react'
 import Navbar from '@/components/Navbar/Navbar'
@@ -41,9 +42,7 @@ function PaymentPageContent() {
     const [screenshotFile, setScreenshotFile] = useState<File | null>(null)
     const [screenshotPreview, setScreenshotPreview] = useState<string | null>(null)
     const [trainers, setTrainers] = useState<Trainer[]>([])
-    // In-gym admission fee (fetch from database)
-    const [inGymAdmissionFee, setInGymAdmissionFee] = useState(1200)
-    const [inGymMonthlyFee, setInGymMonthlyFee] = useState(800)
+    const [regularPrice, setRegularPrice] = useState(FIRST_MONTH_TOTAL)
 
     const [addons, setAddons] = useState({
         inGym: false,
@@ -60,7 +59,6 @@ function PaymentPageContent() {
     const newPlanName = searchParams.get('newPlanName') || searchParams.get('renewPlanName')
     const newPlanType = searchParams.get('newPlanType')
     const newDuration = searchParams.get('newDuration')
-    const newPrice = searchParams.get('newPrice')
     const paramGender = searchParams.get('gender')
 
     const [hasExistingPendingPayment, setHasExistingPendingPayment] = useState(false)
@@ -87,14 +85,12 @@ function PaymentPageContent() {
                     membershipRes,
                     pendingPaymentRes,
                     userRes,
-                    feesRes,
                     trainersRes,
                     paymentConfigRes
                 ] = await Promise.allSettled([
                     supabase.from('memberships').select('*').eq('id', membershipId).single(),
                     supabase.from('membership_payments').select('id, transaction_id, created_at').eq('membership_id', membershipId).eq('status', 'pending').limit(1).maybeSingle(),
                     supabase.auth.getUser(),
-                    fetch('/api/fees').then(r => r.ok ? r.json() : null).catch(() => null),
                     fetch('/api/trainers').then(r => r.ok ? r.json() : null).catch(() => null),
                     fetch('/api/payment-qr').then(r => r.ok ? r.json() : null).catch(() => null),
                 ]);
@@ -107,21 +103,14 @@ function PaymentPageContent() {
                 }
 
                 const membershipData = membershipRes.value.data
+                const renewing = await isRenewingMembership(supabase, membershipId, membershipData.status)
+                const regularBase = renewing ? MONTHLY_FEE : FIRST_MONTH_TOTAL
+                setRegularPrice(regularBase)
                 setMembership(membershipData)
 
                 // Check pending payment
                 if (pendingPaymentRes.status === 'fulfilled' && pendingPaymentRes.value.data) {
                     setHasExistingPendingPayment(true)
-                }
-
-                // Parse fees
-                let currentAdmissionFee = 1200
-                let currentMonthlyFee = 800
-                if (feesRes.status === 'fulfilled' && feesRes.value?.success && feesRes.value.fees) {
-                    currentAdmissionFee = feesRes.value.fees.admissionFee || 1200
-                    currentMonthlyFee = feesRes.value.fees.monthlyFee || 800
-                    setInGymAdmissionFee(currentAdmissionFee)
-                    setInGymMonthlyFee(currentMonthlyFee)
                 }
 
                 // Parse trainers
@@ -233,7 +222,7 @@ function PaymentPageContent() {
                         price: renewalAmount
                     }
                 } else {
-                    renewalAmount = currentMonthlyFee || 800
+                    renewalAmount = regularBase
                     initialPlan = {
                         key: 'regular',
                         name: 'Regular Monthly',
@@ -242,11 +231,6 @@ function PaymentPageContent() {
                         durationMonths: 1,
                         price: renewalAmount
                     }
-                }
-
-                if (newPrice && !targetPlan.includes('regular') && !targetPlan.includes('basic') && !targetPlan.includes('premium') && !targetPlan.includes('elite')) {
-                    renewalAmount = parseFloat(newPrice)
-                    initialPlan.price = renewalAmount
                 }
 
                 setSelectedRenewalPlan(initialPlan)
@@ -490,7 +474,7 @@ function PaymentPageContent() {
             planType: 'in_gym' as const,
             duration: '1 Month',
             durationMonths: 1,
-            price: inGymMonthlyFee || 800
+            price: regularPrice
         },
         {
             key: 'basic',
@@ -530,7 +514,7 @@ function PaymentPageContent() {
             } else if (selectedRenewalPlan.key === 'basic') {
                 updatedPrice = 2500
             } else {
-                updatedPrice = inGymMonthlyFee || 800
+                updatedPrice = regularPrice
             }
             setSelectedRenewalPlan(prev => prev ? ({
                 ...prev,

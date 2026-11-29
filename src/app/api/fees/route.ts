@@ -1,32 +1,9 @@
-// Public API route to fetch in-gym fees (no authentication required)
 import { NextResponse } from 'next/server'
-import { getInGymAdmissionFee, getInGymMonthlyFee } from '@/lib/adminSettings'
+import { FIRST_MONTH_TOTAL, MONTHLY_FEE } from '@/lib/regularMonthlyPricing'
 
 export async function GET() {
-    try {
-        const admissionFee = await getInGymAdmissionFee()
-        const monthlyFee = await getInGymMonthlyFee()
-
-        return NextResponse.json({
-            success: true,
-            fees: {
-                admissionFee,
-                monthlyFee
-            }
-        })
-    } catch (error: any) {
-        console.error('Error fetching fees:', error)
-        return NextResponse.json(
-            {
-                success: false,
-                error: error.message || 'Failed to fetch fees',
-                fees: {
-                    admissionFee: 1200, // Fallback
-                    monthlyFee: 800 // Fallback
-                }
-            },
-            { status: 500 }
-        )
-    }
+    return NextResponse.json({
+        success: true,
+        fees: { admissionFee: FIRST_MONTH_TOTAL, monthlyFee: MONTHLY_FEE }
+    })
 }
-

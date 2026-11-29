@@ -1,3 +1,4 @@
+import { FIRST_MONTH_TOTAL, MONTHLY_FEE, isRenewingMembership } from '@/lib/regularMonthlyPricing'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { calculateTrainerPeriod } from '@/lib/trainerAssignment'
@@ -183,40 +184,9 @@ export async function POST(
             )
         }
 
-        const isRenewal = isEligibleForRenewal;
+        const isRenewal = await isRenewingMembership(supabaseAdmin, membershipId, membership.status);
         const paymentPurpose = isRenewal ? 'membership_renewal' : 'initial_purchase';
 
-        // Authoritative Server-Side Price Validation
-        // 1. Determine user gender from profile
-        const { data: userProfile } = await supabaseAdmin
-            .from('profiles')
-            .select('gender')
-            .eq('id', user.id)
-            .maybeSingle();
-
-        const genderStr = (body.gender || newPlan?.gender || userProfile?.gender || '').toLowerCase();
-        const isFemale = genderStr === 'female' || genderStr === 'girls' || genderStr === 'girl' || genderStr === 'f';
-
-        // 2. Fetch authoritative fee settings from admin_settings
-        const { data: feeSettings } = await supabaseAdmin
-            .from('admin_settings')
-            .select('setting_key, setting_value')
-            .in('setting_key', ['in_gym_admission_fee', 'in_gym_monthly_fee', 'in_gym_female_fee', 'admission_fee', 'monthly_fee']);
-
-        const settingsMap: Record<string, number> = {};
-        feeSettings?.forEach((row) => {
-            if (row.setting_key) {
-                settingsMap[row.setting_key] = parseFloat(row.setting_value) || 0;
-            }
-        });
-
-        const authoritativeAdmissionFee = settingsMap['in_gym_admission_fee'] || settingsMap['admission_fee'] || 1200;
-        const rawMonthly = settingsMap['in_gym_monthly_fee'] || settingsMap['monthly_fee'] || 0;
-        const authoritativeMonthlyFee = rawMonthly >= 800 ? rawMonthly : 800;
-        const rawFemale = settingsMap['in_gym_female_fee'] || 0;
-        const authoritativeFemaleFee = rawFemale >= 800 ? rawFemale : 800;
-
-        // 3. Determine target plan and duration dynamically from newPlan or body
         const targetPlanCode = (newPlan?.code || newPlan?.planCode || body.planCode || '').toUpperCase();
         const targetPlanName = (
             newPlan?.planName ||
@@ -246,13 +216,7 @@ export async function POST(
         } else if (targetPlanCode === 'BASIC' || targetPlanName.includes('basic')) {
             authoritativeBasePrice = 2500;
         } else if (targetPlanCode === 'REGULAR_MONTHLY' || targetPlanName.includes('regular') || targetPlanName.includes('monthly') || targetPlanType === 'in_gym') {
-            if (isRenewal) {
-                // Renewal of Regular Monthly: admission fee waived (₹800 for both boys & girls)
-                authoritativeBasePrice = isFemale ? authoritativeFemaleFee : authoritativeMonthlyFee;
-            } else {
-                // Initial purchase of Regular Monthly: admission fee + 1st month
-                authoritativeBasePrice = authoritativeAdmissionFee || 1200;
-            }
+            authoritativeBasePrice = isRenewal ? MONTHLY_FEE : FIRST_MONTH_TOTAL;
         } else {
             // Fallback for custom tiers to existing recorded price
             authoritativeBasePrice = Number(membership.price) || 0;
