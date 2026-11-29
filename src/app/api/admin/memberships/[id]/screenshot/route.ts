@@ -48,12 +48,9 @@ export async function GET(
                 .eq('id', paymentIdParam)
                 .eq('membership_id', membershipId)
                 .maybeSingle();
-            if (!specificError && specificPayment?.payment_screenshot_url) {
-                payment = specificPayment;
-            }
-        }
-
-        if (!payment && isRenewal) {
+            payment = specificPayment;
+            paymentError = specificError;
+        } else if (isRenewal) {
             // Get pending renewal payment first
             const { data: renewalPayment, error: renewalError } = await supabaseAdmin
                 .from('membership_payments')
